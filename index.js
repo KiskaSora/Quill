@@ -2,73 +2,106 @@ import {MODES,PROFILES,profileOf,settingsOf,chatKey,buildRequest,cleanResult} fr
 const KEY='sora_quill', PROFILE='sora_quill_profile';
 const ctx=()=>globalThis.SillyTavern?.getContext?.();
 const composer=()=>document.getElementById('send_textarea');
-let ui,session,busy=false;
+let ui,session,busy=false,saving=false,profiles=[];
 const icons={polish:'fa-wand-magic-sparkles',expand:'fa-align-left',romance:'fa-heart',correct:'fa-spell-check',dialogue:'fa-comment',ideas:'fa-lightbulb',character:'fa-masks-theater'};
 function options(){return settingsOf({length:ui.length.value,pov:ui.pov.value,style:ui.style.checked,context:ui.context.value,instruction:ui.instruction.value});}
 function profile(){return profileOf({enabled:ui.enabled.checked,preset:ui.preset.value,notes:ui.notes.value});}
 function status(s,error=false){ui.status.textContent=s;ui.status.classList.toggle('sq-error',error);}
 function valid(s){const c=ctx();return Boolean(c&&s&&session===s&&chatKey(c)===s.key&&c.chat===s.chat);}
-function saveOptions(){const c=ctx();if(c?.extensionSettings){c.extensionSettings[KEY]=options();c.saveSettingsDebounced?.();}}
+function saveOptions(){const c=ctx();if(c?.extensionSettings){c.extensionSettings[KEY]={...options(),connection:ui.connection.value,model:ui.connection.value?ui.model.value.trim():''};c.saveSettingsDebounced?.();}updateConnectionLabel();}
+function setView(name){for(const v of ['main','personality','connection'])(v==='connection'?ui.connectionPage:ui[v]).hidden=v!==name;for(const b of ui.nav.querySelectorAll('button')){b.classList.toggle('sq-active',b.dataset.view===name);b.setAttribute('aria-selected',String(b.dataset.view===name));}ui.footer.hidden=name!=='main';ui.body.scrollTop=0;}
+function option(select,value,label){const o=document.createElement('option');o.value=value;o.textContent=label;select.append(o);}
+function loadConnections(saved={}){
+ profiles=[];const c=ctx();try{profiles=c?.ConnectionManagerRequestService?.getSupportedProfiles?.()||[];}catch{}
+ ui.connection.replaceChildren();option(ui.connection,'','Текущая модель чата');
+ for(const p of profiles)option(ui.connection,String(p.id),p.name||p.model||p.id);
+ if(saved.connection&&!profiles.some(p=>String(p.id)===saved.connection))option(ui.connection,saved.connection,'Профиль недоступен');
+ ui.connection.value=saved.connection||'';ui.model.value=saved.model||'';refreshModels();
+}
+function refreshModels(){
+ const p=profiles.find(x=>String(x.id)===ui.connection.value);
+ ui.model.disabled=busy||!p;ui.model.placeholder=p?.model||'Модель из профиля';
+ ui.modelList.replaceChildren();
+ if(p){const ids=new Set(profiles.filter(x=>x.api===p.api&&x['api-url']===p['api-url']&&x.proxy===p.proxy).map(x=>x.model).filter(Boolean));for(const id of ids)option(ui.modelList,id,id);}
+ ui.connectionInfo.textContent=!ui.connection.value?'Используется активное подключение Таверны.':!p?'Профиль удалён, отключён или не поддерживается. Выбери другой.':('Модель профиля: '+(p.model||'по умолчанию')+'. Можно вписать другой ID модели этого API.');updateConnectionLabel();
+}
+function updateConnectionLabel(){const p=profiles.find(x=>String(x.id)===ui.connection.value);ui.connectionLabel.textContent=ui.connection.value?(ui.model.value.trim()||p?.model||p?.name||'Недоступен'):'Текущая модель';}
+async function requestModel(c,request,connection,model){
+ if(!connection){if(typeof c.generateRaw!=='function')throw Error('Нет generateRaw. Обнови SillyTavern.');return c.generateRaw(request);}
+ const svc=c.ConnectionManagerRequestService;
+ if(!svc?.sendRequest||!svc?.constructPrompt)throw Error('Профили подключения недоступны. Обнови SillyTavern или включи Connection Profiles.');
+ if(!svc.getSupportedProfiles().some(p=>String(p.id)===connection))throw Error('Выбранный профиль недоступен. Выбери другой в разделе «Модель».');
+ const messages=[{role:'system',content:request.systemPrompt},{role:'user',content:request.prompt}];
+ const prompt=svc.constructPrompt(messages,connection);
+ const response=await svc.sendRequest(connection,prompt,request.responseLength,{stream:false,extractData:true},model?{model}:{});
+ return typeof response==='string'?response:response?.content;
+}
 function updateProfileLabel(){
  const p=profile(), active=p.enabled&&(p.preset!=='none'||p.notes.trim());
  ui.profileLabel.textContent=active?(p.preset==='none'?'Свой характер':PROFILES[p.preset][0]):'Не задан';
+ const dirty=JSON.stringify(p)!==session?.savedProfile;ui.profileState.textContent=saving?'Сохранение…':dirty?'Есть несохранённые изменения':session?.savedProfileExists?'✓ Сохранено для этой истории':'Профиль пока не сохранён';ui.profileState.classList.toggle('sq-saved',!dirty&&Boolean(session?.savedProfileExists)&&!saving);ui.saveProfile.disabled=busy||saving||(!dirty&&Boolean(session?.savedProfileExists));
 }
 function controls(){
- for(const b of ui.modes.querySelectorAll('button'))b.disabled=busy||(b.dataset.mode!=='ideas'&&!ui.draft.value.trim())||(b.dataset.mode==='character'&&(!profile().enabled||(profile().preset==='none'&&!profile().notes.trim())));
- ui.retry.disabled=busy||!session?.mode;ui.insert.disabled=busy||!ui.result.value.trim();
+ const p=profile(), m=ui.mode.value;
+ ui.generate.disabled=busy||saving||(m!=='ideas'&&!ui.draft.value.trim())||(m==='character'&&(!p.enabled||(p.preset==='none'&&!p.notes.trim())));
+ ui.retry.disabled=busy||saving||!session?.mode;ui.insert.disabled=busy||saving||!ui.result.value.trim();
  ui.draft.readOnly=busy;ui.result.readOnly=busy;
- for(const el of [ui.length,ui.pov,ui.style,ui.context,ui.instruction,ui.enabled,ui.preset,ui.notes,ui.saveProfile])el.disabled=busy;
- ui.dialog.setAttribute('aria-busy',String(busy));updateProfileLabel();
+ for(const el of [ui.mode,ui.length,ui.pov,ui.style,ui.context,ui.instruction,ui.enabled,ui.preset,ui.notes,ui.connection])el.disabled=busy||saving;
+ ui.model.disabled=busy||saving||!profiles.some(p=>String(p.id)===ui.connection.value);
+ ui.dialog.setAttribute('aria-busy',String(busy||saving));updateProfileLabel();
 }
 async function saveProfile(){
- const s=session,c=ctx();if(busy||!valid(s)){status('Чат изменился. Открой перо заново.',true);return;}
+ const s=session,c=ctx();if(busy||saving||!valid(s)){status('Чат изменился или занят. Открой перо заново.',true);return;}
  if(!c.chatMetadata||typeof c.saveMetadata!=='function'){status('Эта версия SillyTavern не поддерживает сохранение профиля чата.',true);return;}
- const p=profile(), metadata=c.chatMetadata, old=metadata[PROFILE];metadata[PROFILE]=p;
- try{await c.saveMetadata();if(valid(s))status('Характер сохранён только для этой истории.');}
+ const p=profile(), metadata=c.chatMetadata, old=metadata[PROFILE];metadata[PROFILE]=p;saving=true;controls();
+ try{await c.saveMetadata();if(valid(s)){s.savedProfile=JSON.stringify(p);s.savedProfileExists=true;status('✓ Характер сохранён для этой истории.');globalThis.toastr?.success?.('Характер Quill сохранён');setView('main');}}
  catch(e){if(metadata[PROFILE]===p){if(old===undefined)delete metadata[PROFILE];else metadata[PROFILE]=old;}if(valid(s))status('Не удалось сохранить профиль: '+(e?.message||'ошибка'),true);}
+ finally{saving=false;if(session)controls();}
 }
-function close(){if(!ui||ui.overlay.hidden)return;ui.overlay.hidden=true;session=null;ui.draft.value='';ui.result.value='';document.getElementById('sq-launch')?.focus({preventScroll:true});}
+function close(){if(!ui||ui.overlay.hidden||saving)return;if(session&&JSON.stringify(profile())!==session.savedProfile&&!globalThis.confirm('Характер не сохранён. Закрыть без сохранения?'))return;ui.overlay.hidden=true;session=null;ui.draft.value='';ui.result.value='';document.getElementById('sq-launch')?.focus({preventScroll:true});}
 function open(){
  const c=ctx(),input=composer();if(!c||!input||!Array.isArray(c.chat)||(!c.chatId&&c.characterId==null&&c.groupId==null)){globalThis.toastr?.warning?.('Открой чат.');return;}
  if(!ui)createPanel();if(!ui.overlay.hidden)return;
  session={key:chatKey(c),chat:c.chat,original:input.value,mode:null};
- const s=settingsOf(c.extensionSettings?.[KEY]),p=profileOf(c.chatMetadata?.[PROFILE]);
+ const stored=c.extensionSettings?.[KEY]||{},s=settingsOf(stored),p=profileOf(c.chatMetadata?.[PROFILE]);session.savedProfile=JSON.stringify(p);session.savedProfileExists=Boolean(c.chatMetadata?.[PROFILE]);loadConnections(stored);
  ui.length.value=s.length;ui.pov.value=s.pov;ui.style.checked=s.style;ui.context.value=String(s.context);ui.instruction.value=s.instruction;
- ui.enabled.checked=p.enabled;ui.preset.value=p.preset;ui.notes.value=p.notes;ui.profileBox.open=false;ui.settings.open=false;
- ui.draft.value=input.value;ui.result.value='';ui.overlay.hidden=false;status(busy?'Предыдущий запрос ещё выполняется.':'Выбери действие. Черновик останется в чате до вставки.');controls();ui.close.focus({preventScroll:true});
+ ui.enabled.checked=p.enabled;ui.preset.value=p.preset;ui.notes.value=p.notes;ui.mode.value='polish';ui.settings.open=false;
+ ui.draft.value=input.value;ui.result.value='';ui.resultBox.hidden=true;ui.overlay.hidden=false;setView('main');status(busy?'Предыдущий запрос ещё выполняется.':'Выбери действие. Черновик останется в чате до вставки.');controls();ui.close.focus({preventScroll:true});
 }
 function tavernBusy(){return Boolean(document.querySelector('#mes_stop:not([hidden])')?.getClientRects().length||ctx()?.isGenerating===true);}
 async function generate(mode,retry=false){
- if(busy||!session)return;const s=session,c=ctx();
+ if(busy||saving||!session)return;const s=session,c=ctx();
  if(!valid(s)){status('Чат изменился. Открой перо заново.',true);return;}
  if(tavernBusy()){status('Сейчас Таверна генерирует ответ.',true);return;}
- if(typeof c.generateRaw!=='function'){status('Нет generateRaw. Обнови SillyTavern.',true);return;}
  let request;try{request=buildRequest(c,{mode,draft:ui.draft.value,options:options(),profile:profile(),previous:retry?ui.result.value:''});}catch(e){status(e.message,true);return;}
- busy=true;s.mode=mode;controls();status('Пишу… Один запрос к активной модели.');
- try{const result=cleanResult(await c.generateRaw(request));if(!valid(s)){if(session===s)status('Чат изменился. Ответ отброшен.',true);return;}ui.result.value=result;status('Готово. Можно редактировать или вставить.');}
+ const connection=ui.connection.value,model=ui.model.value.trim();busy=true;s.mode=mode;controls();status('Пишу… Один запрос к выбранной модели.');
+ try{const result=cleanResult(await requestModel(c,request,connection,model));if(!valid(s)){if(session===s)status('Чат изменился. Ответ отброшен.',true);return;}ui.result.value=result;ui.resultBox.hidden=false;setView('main');status('Готово. Можно редактировать или вставить.');}
  catch(e){if(session===s)status('Ошибка API: '+(e?.message||'неизвестная ошибка')+'. Черновик сохранён.',true);}
  finally{busy=false;if(session&&session!==s)status('Предыдущий запрос завершён.');if(session)controls();}
 }
 function insert(){
- if(busy||!session||!ui.result.value.trim())return;
+ if(busy||saving||!session||!ui.result.value.trim())return;if(JSON.stringify(profile())!==session.savedProfile&&!globalThis.confirm('Характер не сохранён. Вставить пост без сохранения характера?'))return;
  if(!valid(session)){status('Чат изменился. Вставка отменена.',true);return;}
  const input=composer();if(!input){status('Поле ввода не найдено.',true);return;}
  if(input.value!==session.original&&!globalThis.confirm('Основное поле изменилось. Заменить его?'))return;
- input.value=ui.result.value;input.dispatchEvent(new Event('input',{bubbles:true}));close();input.focus();
+ input.value=ui.result.value;input.dispatchEvent(new Event('input',{bubbles:true}));session.savedProfile=JSON.stringify(profile());close();input.focus();
 }
 function createPanel(){
  const overlay=document.createElement('div');overlay.id='sq-overlay';overlay.hidden=true;
- overlay.innerHTML='<section class="sq-dialog" role="dialog" aria-modal="true" aria-labelledby="sq-title"><header class="sq-head"><div><i class="fa-solid fa-feather-pointed"></i> <strong id="sq-title">Sora’s Quill</strong><small>Твоё маленькое перо</small></div><button type="button" id="sq-close" aria-label="Закрыть">✕</button></header>'+
- '<div class="sq-body"><details id="sq-profileBox" class="sq-settings sq-profile"><summary><i class="fa-solid fa-masks-theater"></i> Характер в этой истории <small id="sq-profileLabel"></small></summary><label class="sq-check"><input type="checkbox" id="sq-enabled"> Учитывать характер</label><label>Темперамент<select id="sq-preset"></select></label><label>Особенности отыгрыша<textarea id="sq-notes" rows="3" maxlength="1800" placeholder="Как она говорит, чего избегает, как проявляет чувства, как ведёт себя с этим персонажем…"></textarea></label><button type="button" id="sq-saveProfile">Сохранить для этой истории</button><small>Не меняет персону и ответы бота. Несохранённые правки действуют только в этом окне.</small></details>'+
- '<label for="sq-draft">Твой черновик</label><textarea id="sq-draft" rows="3" maxlength="12000" placeholder="Что делает или говорит твоя героиня?"></textarea><div id="sq-modes" class="sq-modes"></div>'+
- '<div class="sq-options"><label>Длина<select id="sq-length"><option value="short">Коротко</option><option value="medium">Средне</option><option value="long">Подробно</option></select></label><label>Лицо<select id="sq-pov"><option value="auto">Как у меня</option><option value="first">Первое</option><option value="third">Третье</option></select></label></div>'+
- '<details class="sq-settings" id="sq-settings"><summary>Дополнительные настройки</summary><label class="sq-check"><input type="checkbox" id="sq-style"> Подражать моим последним постам</label><label>Контекст<select id="sq-context"><option value="6">6 сообщений</option><option value="12">12 сообщений</option><option value="20">20 сообщений</option></select></label><label>Пожелания к стилю<textarea id="sq-instruction" rows="2" maxlength="1000"></textarea></label><small>Контекст и профиль передаются активному API только при ручном запросе.</small></details>'+
- '<label for="sq-result">Результат <small>можно редактировать</small></label><textarea id="sq-result" rows="5" placeholder="Здесь появится твой пост…"></textarea><div id="sq-status" role="status" aria-live="polite"></div></div><footer class="sq-footer"><button type="button" id="sq-retry">Другой вариант</button><button type="button" id="sq-insert" class="sq-primary">Вставить</button></footer></section>';
+ overlay.innerHTML='<section class="sq-dialog" role="dialog" aria-modal="true" aria-labelledby="sq-title"><header class="sq-head"><strong id="sq-title"><i class="fa-solid fa-feather-pointed"></i> Quill</strong><button type="button" id="sq-close" aria-label="Закрыть">✕</button></header>'+
+ '<nav id="sq-nav" aria-label="Разделы"><button type="button" data-view="main"><i class="fa-solid fa-feather"></i> Пост</button><button type="button" data-view="personality"><i class="fa-solid fa-masks-theater"></i> Характер</button><button type="button" data-view="connection"><i class="fa-solid fa-plug"></i> Модель</button></nav>'+
+ '<div class="sq-body" id="sq-body"><div id="sq-main" class="sq-page"><div class="sq-summary"><span><i class="fa-solid fa-masks-theater"></i> <span id="sq-profileLabel"></span></span><span><i class="fa-solid fa-plug"></i> <span id="sq-connectionLabel"></span></span></div><textarea id="sq-draft" rows="3" maxlength="12000" aria-label="Черновик" placeholder="Твой черновик…"></textarea><div class="sq-options"><label>Действие<select id="sq-mode"></select></label><label>Длина<select id="sq-length"><option value="short">Коротко</option><option value="medium">Средне</option><option value="long">Подробно</option></select></label></div><button type="button" id="sq-generate" class="sq-primary"><i class="fa-solid fa-wand-magic-sparkles"></i> Написать</button><div id="sq-resultBox" hidden><label for="sq-result">Результат · можно править</label><textarea id="sq-result" rows="4" placeholder="Твой пост…"></textarea></div></div>'+
+ '<div id="sq-personality" class="sq-page" hidden><label class="sq-check"><input type="checkbox" id="sq-enabled"> Учитывать характер</label><label>Темперамент<select id="sq-preset"></select></label><label>Особенности отыгрыша<textarea id="sq-notes" rows="4" maxlength="1800" placeholder="Как говорит, проявляет чувства, ведёт себя с этим персонажем…"></textarea></label><div id="sq-profileState" role="status"></div><button type="button" id="sq-saveProfile" class="sq-primary">Сохранить для этой истории</button><small>Характер относится только к этому чату.</small></div>'+
+ '<div id="sq-connection" class="sq-page" hidden><label>Профиль подключения<select id="sq-connectionSelect"></select></label><label>Модель (необязательно)<input id="sq-model" type="text" list="sq-modelList" maxlength="300" autocomplete="off" placeholder="Модель из профиля"><datalist id="sq-modelList"></datalist></label><small id="sq-connectionInfo"></small><small>Профили создаются в штатном меню API Connections. Настройки Quill сохраняются автоматически, основной чат не переключается.</small><details id="sq-settings" class="sq-settings"><summary>Стиль и контекст</summary><label>Лицо<select id="sq-pov"><option value="auto">Как у меня</option><option value="first">Первое</option><option value="third">Третье</option></select></label><label class="sq-check"><input type="checkbox" id="sq-style"> Подражать моим постам</label><label>Контекст<select id="sq-context"><option value="6">6 сообщений</option><option value="12">12 сообщений</option><option value="20">20 сообщений</option></select></label><label>Пожелания<textarea id="sq-instruction" rows="2" maxlength="1000"></textarea></label></details></div></div>'+
+ '<div id="sq-status" role="status" aria-live="polite"></div><footer id="sq-footer" class="sq-footer"><button type="button" id="sq-retry">Другой вариант</button><button type="button" id="sq-insert" class="sq-primary">Вставить</button></footer></section>';
  document.body.append(overlay);
  ui={overlay,dialog:overlay.querySelector('.sq-dialog')};
- for(const id of ['close','draft','modes','length','pov','style','context','instruction','result','status','retry','insert','profileBox','profileLabel','enabled','preset','notes','saveProfile','settings'])ui[id]=overlay.querySelector('#sq-'+id);
+ for(const id of ['close','draft','mode','generate','length','pov','style','context','instruction','result','resultBox','status','retry','insert','profileLabel','profileState','enabled','preset','notes','saveProfile','settings','nav','body','main','personality','connection','connectionLabel','connectionInfo','model','modelList','footer'])ui[id]=overlay.querySelector('#sq-'+id);
+ ui.connectionPage=ui.connection;ui.connection=overlay.querySelector('#sq-connectionSelect');
  for(const [value,[label]] of Object.entries(PROFILES)){const opt=document.createElement('option');opt.value=value;opt.textContent=label;ui.preset.append(opt);}
- for(const [mode,[label]] of Object.entries(MODES)){const b=document.createElement('button');b.type='button';b.dataset.mode=mode;const i=document.createElement('i');i.className='fa-solid '+icons[mode];i.setAttribute('aria-hidden','true');b.append(i,document.createTextNode(label));b.addEventListener('click',()=>generate(mode));ui.modes.append(b);}
+ for(const [mode,[label]] of Object.entries(MODES))option(ui.mode,mode,label);
+ ui.nav.addEventListener('click',e=>{const b=e.target.closest('button[data-view]');if(b)setView(b.dataset.view);});ui.mode.addEventListener('change',controls);ui.generate.addEventListener('click',()=>generate(ui.mode.value));
+ ui.connection.addEventListener('change',()=>{ui.model.value='';refreshModels();saveOptions();});ui.model.addEventListener('change',saveOptions);
  ui.close.addEventListener('click',close);overlay.addEventListener('click',e=>{if(e.target===overlay)close();});
  overlay.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close();}if(e.key==='Tab'){const a=[...ui.dialog.querySelectorAll('button,textarea,select,input,summary')].filter(x=>!x.disabled&&x.getClientRects().length);if(a.length&&e.shiftKey&&document.activeElement===a[0]){e.preventDefault();a.at(-1).focus();}else if(a.length&&!e.shiftKey&&document.activeElement===a.at(-1)){e.preventDefault();a[0].focus();}}});
  ui.retry.addEventListener('click',()=>generate(session?.mode,true));ui.insert.addEventListener('click',insert);ui.saveProfile.addEventListener('click',saveProfile);
