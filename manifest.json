@@ -1,0 +1,12 @@
+{
+  "display_name": "Sora’s Quill",
+  "loading_order": 100,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "style.css",
+  "author": "Sora",
+  "version": "0.2.0",
+  "minimum_client_version": "1.13.0",
+  "auto_update": false
+}
