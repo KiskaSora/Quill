@@ -45,7 +45,7 @@ export function worldOf(v={}){
 export function worldRules(v){
  const w=worldOf(v);
  if(!w.enabled||!(w.preset!=='none'||w.year.trim()||w.notes.trim()))return '';
- return ['SETTING AND ERA: '+WORLDS[w.preset][0]+(w.year.trim()?' — '+w.year.trim():''),WORLDS[w.preset][2],w.notes.trim()?'Custom setting rules (override generic preset assumptions): '+w.notes.trim():'','Respect the established fictional canon, location, exact year if known, forms of address, etiquette, technology, objects, clothing, transport and social norms. Use natural language appropriate to the scene and relationship, without forced archaic phrasing. Do not invent historical facts, change established events, force stereotypes, or impose real-world history on fictional exceptions. If details are uncertain, avoid specific unsupported claims.'].filter(Boolean).join('\n');
+ return ['SETTING AND ERA: '+WORLDS[w.preset][0]+(w.year.trim()?' — '+w.year.trim():WORLDS[w.preset][1]?' — '+WORLDS[w.preset][1]:''),WORLDS[w.preset][2],w.notes.trim()?'Custom setting rules (override generic preset assumptions): '+w.notes.trim():'','Respect the established fictional canon, location, exact year if known, forms of address, etiquette, technology, objects, clothing, transport and social norms. Use natural language appropriate to the scene and relationship, without forced archaic phrasing. Do not invent historical facts, change established events, force stereotypes, or impose real-world history on fictional exceptions. If details are uncertain, avoid specific unsupported claims.'].filter(Boolean).join('\n');
 }
 export function botWorldPrompt(v){
  const w=worldOf(v),rules=worldRules(w);
