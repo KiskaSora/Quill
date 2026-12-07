@@ -52,6 +52,42 @@ export function botWorldPrompt(v){
  return w.applyBot&&rules?'[Quill: setting guidance for this chat]\n'+rules+'\nApply these constraints to the narration and the characters you portray. Preserve established character personalities, user agency and existing lore. This is setting guidance, not an instruction to write the user persona.':'';
 }
 
+
+export const OOC_RULES={
+ culture:['Культура','Respect local customs, institutions, etiquette and forms of address; do not import unrelated cultural norms.'],
+ history:['Эпоха','Keep language, clothing, technology and social norms consistent with the established era.'],
+ living:['Живой мир','Naturally include everyday events, seasonal changes and activity beyond the main characters.'],
+ npc:['Самостоятельные NPC','Give NPCs independent routines, relationships, obligations and motives.'],
+ romance:['Романтика','Let romantic interests initiate affection and courtship when appropriate, without forcing reciprocation or rushing intimacy.'],
+ plot:['Движение сюжета','Advance the story through plausible events and character initiative; leave the user meaningful choices.'],
+ time:['Течение времени','Keep chronology, travel, schedules and the duration of actions consistent.'],
+ dialogue:['Живые диалоги','Use distinct, natural voices; avoid repeated phrases and exaggerated theatricality.'],
+ character:['Верность характеру','Preserve established personalities, flaws, motives and boundaries; avoid homogenizing characters.'],
+ arc:['Сюжетная арка','Follow established OOC story plans gradually; do not reveal or resolve them prematurely.']
+};
+export const OOC_PLACES={
+ none:['Без привязки',''],
+ japan:['Япония','Respect Japanese everyday life, institutions, holidays and etiquette. The narration language is translation, not a reason to import Russian or Soviet realities.'],
+ korea:['Южная Корея','Respect Korean customs, social hierarchy, forms of address and everyday institutions; avoid importing unrelated cultural norms.'],
+ china:['Китай','Respect Chinese customs, titles, institutions and social norms appropriate to the region and era.'],
+ britain:['Великобритания','Respect British institutions, regional customs, class conventions and etiquette appropriate to the era.'],
+ usa:['США','Respect local US institutions, customs and regional differences appropriate to the era.'],
+ russia:['Россия','Respect Russian institutions, customs and everyday life appropriate to the region and era.'],
+ nordic:['Скандинавия','Respect the specific Nordic country, period, institutions and customs; do not treat the region as uniform.'],
+ fictional:['Вымышленный мир','Follow established fictional customs, institutions and lore rather than importing real-world conventions.']
+};
+export function directorOf(v={}){
+ v=v&&typeof v==='object'?v:{};
+ return {enabled:v.enabled!==false,place:Object.hasOwn(OOC_PLACES,v.place)?v.place:'none',rules:Object.keys(OOC_RULES).filter(k=>Array.isArray(v.rules)&&v.rules.includes(k)),custom:clip(v.custom,400)};
+}
+export function directorPrompt(v){
+ const d=directorOf(v);if(!d.enabled)return '';
+ const parts=[OOC_PLACES[d.place][1],...d.rules.map(k=>OOC_RULES[k][1]),d.custom.trim()].filter(Boolean);
+ if(!parts.length)return '';
+ return '[OOC: '+parts.join(' ')+' Preserve user agency.]';
+}
+export function directorSets(v){if(!Array.isArray(v))return [];return v.filter(x=>x&&typeof x.name==='string'&&x.name.trim()).slice(0,30).map(x=>({name:x.name.trim().slice(0,40),value:directorOf(x.value)}));}
+
 export function settingsOf(v={}) {
  return {length:['short','medium','long'].includes(v.length)?v.length:'medium',pov:['auto','first','third'].includes(v.pov)?v.pov:'auto',style:v.style!==false,context:[6,12,20].includes(Number(v.context))?Number(v.context):12,instruction:clip(v.instruction,1000)};
 }
