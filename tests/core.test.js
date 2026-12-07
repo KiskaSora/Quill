@@ -9,3 +9,7 @@ test('different profiles',()=>{assert.notEqual(JSON.parse(req('ideas',{preset:'s
 test('correction does not receive profile',()=>{assert.equal(JSON.parse(req('correct',{preset:'sunny',notes:'Secret'}).prompt).roleplayProfile,null)});
 test('disabled and malformed profiles',()=>{assert.equal(JSON.parse(req('polish',{enabled:false,preset:'sunny'}).prompt).roleplayProfile,null);assert.equal(profileOf({preset:'unknown'}).preset,'none')});
 test('empty input and service blocks',()=>{assert.throws(()=>buildRequest(c,{mode:'polish',draft:'',options:{}}));assert.doesNotThrow(()=>buildRequest(c,{mode:'ideas',draft:'',options:{}}));assert.ok(!req('ideas',{}).prompt.includes('SECRET'));assert.equal(cleanResult('<think>x</think>Привет'),'Привет')});
+
+import {worldOf,worldRules,botWorldPrompt} from '../core.js';
+test('world profiles and custom year',()=>{assert.match(worldRules({preset:'lateVictorian',year:'1890',notes:'Magic exists'}),/1890/);assert.match(worldRules({preset:'lateVictorian',notes:'Magic exists'}),/Magic exists/);assert.equal(worldOf({preset:'bad'}).preset,'none');});
+test('world separate from corrections and opt-in bot',()=>{const w={preset:'regency',applyBot:true};const r=mode=>JSON.parse(buildRequest(c,{mode,draft:'Привет',options:{},profile:{},world:w}).prompt);assert.ok(r('polish').settingRules);assert.equal(r('correct').settingRules,null);assert.ok(botWorldPrompt(w));assert.equal(botWorldPrompt({...w,applyBot:false}),'');assert.equal(botWorldPrompt({...w,enabled:false}),'');});
